@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
+from alat_pdf import gabung_pdf
 from gambar_ke_pdf import EKSTENSI, buat_pdf, kumpulkan_gambar
 from pemroses_gambar import deteksi_dan_luruskan, potong_gambar, putar_gambar
 
@@ -262,6 +263,230 @@ class DialogPotongManual(tk.Toplevel):
         self.destroy()
 
 
+class PanelGabungPDF(ttk.Frame):
+    def __init__(self, induk: ttk.Widget, root: tk.Tk) -> None:
+        super().__init__(induk, padding=12)
+        self.root = root
+        self.item: list[Path] = []
+        self.tombol: list[ttk.Button] = []
+        self.var_output = tk.StringVar(value=str(Path.cwd() / "gabungan.pdf"))
+        self.var_status = tk.StringVar(value="Tambahkan file PDF yang ingin digabung.")
+
+        self._bangun()
+
+    def _bangun(self) -> None:
+        alat = ttk.Frame(self)
+        alat.pack(fill="x", pady=(0, 8))
+        self._tombol(alat, "Tambah PDF...", self.tambah)
+        self._tombol(alat, "Hapus", self.hapus)
+        self._tombol(alat, "Naik", lambda: self.pindah(-1))
+        self._tombol(alat, "Turun", lambda: self.pindah(1))
+        self._tombol(alat, "Bersihkan", self.bersihkan)
+
+        daftar = ttk.LabelFrame(self, text="Daftar PDF (urutan atas ke bawah = urutan gabungan)", padding=6)
+        daftar.pack(fill="both", expand=True)
+
+        self.tree = ttk.Treeview(daftar, columns=("no", "nama", "halaman", "lokasi"), show="headings", selectmode="extended")
+        self.tree.heading("no", text="#")
+        self.tree.heading("nama", text="Nama file")
+        self.tree.heading("halaman", text="Halaman")
+        self.tree.heading("lokasi", text="Lokasi")
+        self.tree.column("no", width=44, anchor="center", stretch=False)
+        self.tree.column("nama", width=240)
+        self.tree.column("halaman", width=80, anchor="center", stretch=False)
+        self.tree.column("lokasi", width=420)
+        self.tree.bind("<Delete>", lambda _e: self.hapus())
+        gulung = ttk.Scrollbar(daftar, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=gulung.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        gulung.pack(side="right", fill="y")
+
+        bawah = ttk.LabelFrame(self, text="Output", padding=10)
+        bawah.pack(fill="x", pady=(10, 0))
+        ttk.Label(bawah, text="File PDF:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(bawah, textvariable=self.var_output).grid(row=0, column=1, sticky="ew", padx=8)
+        self._tombol_grid(bawah, "Simpan sebagai...", self.pilih_output, row=0, column=2)
+        self.tombol_gabung = ttk.Button(bawah, text="Gabungkan PDF", command=self.gabung, style="Utama.TButton")
+        self.tombol_gabung.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(12, 0))
+        bawah.columnconfigure(1, weight=1)
+
+        status = ttk.Frame(self)
+        status.pack(fill="x", pady=(10, 0))
+        self.progres = ttk.Progressbar(status, mode="indeterminate")
+        self.progres.pack(fill="x", pady=(0, 6))
+        ttk.Label(status, textvariable=self.var_status, anchor="w", relief="sunken", padding=(8, 5)).pack(fill="x")
+
+    def _tombol(self, induk: ttk.Widget, teks: str, perintah: object) -> ttk.Button:
+        tombol = ttk.Button(induk, text=teks, command=perintah)
+        tombol.pack(side="left", padx=3, pady=2)
+        self.tombol.append(tombol)
+        return tombol
+
+    def _tombol_grid(self, induk: ttk.Widget, teks: str, perintah: object, row: int, column: int) -> ttk.Button:
+        tombol = ttk.Button(induk, text=teks, command=perintah)
+        tombol.grid(row=row, column=column, sticky="w")
+        self.tombol.append(tombol)
+        return tombol
+
+    def _jumlah_halaman(self, path: Path) -> str:
+        try:
+            from pypdf import PdfReader
+            reader = PdfReader(str(path))
+            if reader.is_encrypted:
+                try:
+                    reader.decrypt("")
+                except Exception:
+                    return "Terkunci"
+            return str(len(reader.pages))
+        except Exception:
+            return "?"
+
+    def segarkan(self) -> None:
+        for baris in self.tree.get_children():
+            self.tree.delete(baris)
+        for i, path in enumerate(self.item, 1):
+            self.tree.insert("", "end", iid=str(i - 1), values=(i, path.name, self._jumlah_halaman(path), str(path)))
+        self.var_status.set(f"{len(self.item)} file PDF dalam daftar." if self.item else "Tambahkan file PDF yang ingin digabung.")
+
+    def terpilih(self) -> list[int]:
+        return sorted(int(i) for i in self.tree.selection())
+
+    def pilih_baris(self, indeks: list[int]) -> None:
+        self.tree.selection_set(tuple(str(i) for i in indeks if 0 <= i < len(self.item)))
+        if indeks:
+            self.tree.focus(str(indeks[0]))
+
+    def tambah(self) -> None:
+        berkas = filedialog.askopenfilenames(
+            title="Pilih file PDF",
+            filetypes=[("Berkas PDF", "*.pdf"), ("Semua berkas", "*.*")],
+            parent=self.root,
+        )
+        if not berkas:
+            return
+        sudah = {p.resolve() for p in self.item}
+        ditambah = 0
+        for b in berkas:
+            p = Path(b)
+            k = p.resolve()
+            if k in sudah:
+                continue
+            sudah.add(k)
+            self.item.append(p)
+            ditambah += 1
+        if ditambah:
+            self.segarkan()
+            if self.var_output.get().strip() in {"", str(Path.cwd() / "gabungan.pdf")}:
+                self.var_output.set(str(self.item[0].parent / "gabungan.pdf"))
+
+    def hapus(self) -> None:
+        indeks = self.terpilih()
+        if not indeks:
+            return
+        for i in reversed(indeks):
+            del self.item[i]
+        self.segarkan()
+
+    def pindah(self, langkah: int) -> None:
+        indeks = self.terpilih()
+        if not indeks:
+            return
+        hasil: list[int] = []
+        if langkah < 0:
+            for i in indeks:
+                t = i - 1
+                if t < 0 or (hasil and t == hasil[-1]):
+                    hasil.append(i)
+                    continue
+                self.item[i], self.item[t] = self.item[t], self.item[i]
+                hasil.append(t)
+        else:
+            for i in reversed(indeks):
+                t = i + 1
+                if t >= len(self.item) or (hasil and t == hasil[-1]):
+                    hasil.append(i)
+                    continue
+                self.item[i], self.item[t] = self.item[t], self.item[i]
+                hasil.append(t)
+        self.segarkan()
+        self.pilih_baris(sorted(hasil))
+
+    def bersihkan(self) -> None:
+        if self.item and messagebox.askyesno("Bersihkan", "Hapus semua PDF dari daftar?", parent=self.root):
+            self.item.clear()
+            self.segarkan()
+
+    def pilih_output(self) -> None:
+        sekarang = Path(self.var_output.get().strip() or "gabungan.pdf")
+        pilihan = filedialog.asksaveasfilename(
+            title="Simpan PDF gabungan sebagai",
+            defaultextension=".pdf",
+            initialdir=str(sekarang.parent if sekarang.parent.exists() else Path.cwd()),
+            initialfile=sekarang.name or "gabungan.pdf",
+            filetypes=[("Berkas PDF", "*.pdf")],
+            parent=self.root,
+        )
+        if pilihan:
+            self.var_output.set(pilihan)
+
+    def atursibuk(self, sibuk: bool, pesan: str = "") -> None:
+        keadaan = "disabled" if sibuk else "normal"
+        for t in [*self.tombol, self.tombol_gabung]:
+            try:
+                t.configure(state=keadaan)
+            except tk.TclError:
+                pass
+        if sibuk:
+            if pesan:
+                self.var_status.set(pesan)
+            self.progres.start(12)
+        else:
+            self.progres.stop()
+
+    def gabung(self) -> None:
+        if len(self.item) < 2:
+            messagebox.showwarning("Perlu minimal 2 PDF", "Tambahkan minimal dua file PDF untuk digabung.", parent=self.root)
+            return
+        teks_output = self.var_output.get().strip()
+        if not teks_output:
+            messagebox.showerror("Nama PDF kosong", "Isi lokasi dan nama file PDF hasil.", parent=self.root)
+            return
+        output = Path(teks_output).expanduser()
+        if output.suffix.lower() != ".pdf":
+            output = output.with_suffix(".pdf")
+        if output.exists() and not messagebox.askyesno("Timpa file", f"{output.name} sudah ada. Timpa file itu?", parent=self.root):
+            return
+
+        sumber = list(self.item)
+        self.atursibuk(True, "Menggabungkan PDF, harap tunggu...")
+        threading.Thread(target=self._proses_gabung, args=(sumber, output), daemon=True).start()
+
+    def _proses_gabung(self, sumber: list[Path], output: Path) -> None:
+        try:
+            total = gabung_pdf(sumber, output)
+        except Exception as exc:
+            self.root.after(0, self._selesai_gabung, False, str(exc), output, 0)
+        else:
+            self.root.after(0, self._selesai_gabung, True, "", output, total)
+
+    def _selesai_gabung(self, sukses: bool, pesan: str, output: Path, total: int) -> None:
+        self.atursibuk(False)
+        if not sukses:
+            messagebox.showerror("Gagal menggabungkan PDF", pesan, parent=self.root)
+            self.var_status.set("Gagal menggabungkan PDF.")
+            return
+        self.var_status.set(f"Berhasil: {output} ({total} halaman)")
+        if messagebox.askyesno(
+            "Selesai",
+            f"PDF berhasil digabung:\n{output}\n\nTotal: {total} halaman.\n\nBuka folder hasil?",
+            parent=self.root,
+        ):
+            try:
+                os.startfile(output.parent)
+            except (AttributeError, OSError):
+                pass
+
+
 class AplikasiKonversi:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -295,12 +520,29 @@ class AplikasiKonversi:
         style.configure("Status.TLabel", padding=(8, 5))
 
     def _bangun_tampilan(self) -> None:
-        self.root.title("Konversi Gambar ke PDF")
-        self.root.geometry("1040x660")
-        self.root.minsize(860, 560)
+        self.root.title("Dokuku - Alat Gambar & PDF")
+        self.root.geometry("1120x700")
+        self.root.minsize(940, 580)
 
-        utama = ttk.Frame(self.root, padding=12)
-        utama.pack(fill="both", expand=True)
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill="both", expand=True, padx=8, pady=8)
+
+        tab_gambar = ttk.Frame(self.notebook, padding=10)
+        tab_gabung = ttk.Frame(self.notebook)
+        self.notebook.add(tab_gambar, text="  Gambar ke PDF  ")
+        self.notebook.add(tab_gabung, text="  Gabungkan PDF  ")
+
+        self.panel_gabung = PanelGabungPDF(tab_gabung, self.root)
+        self.panel_gabung.pack(fill="both", expand=True)
+
+        menubar = tk.Menu(self.root)
+        menu_alat = tk.Menu(menubar, tearoff=0)
+        menu_alat.add_command(label="Gambar ke PDF", command=lambda: self.notebook.select(tab_gambar))
+        menu_alat.add_command(label="Gabungkan PDF", command=lambda: self.notebook.select(tab_gabung))
+        menubar.add_cascade(label="Menu", menu=menu_alat)
+        self.root.config(menu=menubar)
+
+        utama = tab_gambar
 
         # Baris alat
         alat = ttk.Frame(utama)
@@ -402,8 +644,8 @@ class AplikasiKonversi:
         Tooltip(self.tombol_konversi, "Gabungkan semua gambar dalam daftar menjadi satu file PDF")
         pengaturan.columnconfigure(1, weight=1)
 
-        bawah = ttk.Frame(self.root, padding=(12, 0, 12, 10))
-        bawah.pack(fill="x")
+        bawah = ttk.Frame(utama)
+        bawah.pack(fill="x", pady=(10, 0))
         self.progres = ttk.Progressbar(bawah, mode="indeterminate")
         self.progres.pack(fill="x", pady=(0, 6))
         ttk.Label(bawah, textvariable=self.var_status, anchor="w", relief="sunken", style="Status.TLabel").pack(

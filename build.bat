@@ -21,6 +21,7 @@ echo Membuat file .exe...
     --collect-all PIL ^
     --collect-all cv2 ^
     --collect-all numpy ^
+    --collect-all pypdf ^
     app_gui.py
 if errorlevel 1 exit /b 1
 
