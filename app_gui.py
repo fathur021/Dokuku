@@ -13,6 +13,14 @@ from PIL import Image, ImageTk
 
 from alat_pdf import gabung_pdf
 from gambar_ke_pdf import EKSTENSI, buat_pdf, kumpulkan_gambar
+from kompresi_ukuran import (
+    EKSTENSI_GAMBAR,
+    EKSTENSI_PDF,
+    HasilKompresi,
+    format_ukuran,
+    kompres_gambar,
+    kompres_pdf,
+)
 from pemroses_gambar import deteksi_dan_luruskan, potong_gambar, putar_gambar
 
 
@@ -487,6 +495,386 @@ class PanelGabungPDF(ttk.Frame):
                 pass
 
 
+class PanelUbahUkuran(ttk.Frame):
+    """Halaman untuk mengecilkan ukuran file gambar atau PDF."""
+
+    def __init__(self, induk: ttk.Widget, root: tk.Tk) -> None:
+        super().__init__(induk, padding=0)
+        self.root = root
+        self.mode = tk.StringVar(value="gambar")
+        self.item: list[Path] = []
+        self.hasil: dict[int, HasilKompresi] = {}
+        self.tombol: list[ttk.Widget] = []
+        self.var_target = tk.StringVar()
+        self.var_kualitas = tk.StringVar(value="80")
+        self.var_sisi = tk.StringVar(value="")
+        self.var_folder = tk.StringVar()
+        self.var_status = tk.StringVar(value="Tambahkan file gambar untuk memulai.")
+        self.preview_photo: ImageTk.PhotoImage | None = None
+        self._bangun()
+        self.mode.trace_add("write", self._mode_berubah)
+
+    def _bangun(self) -> None:
+        header = ttk.Frame(self, padding=(16, 12, 16, 4))
+        header.pack(fill="x")
+        ttk.Label(header, text="Ubah Ukuran File", font=("Segoe UI", 15, "bold")).pack(anchor="w")
+        ttk.Label(
+            header,
+            text="Kecilkan ukuran file gambar atau PDF. Berkas asli tidak akan ditimpa.",
+            foreground="#555555",
+        ).pack(anchor="w", pady=(2, 0))
+
+        pilih = ttk.LabelFrame(self, text="Jenis berkas", padding=(12, 8))
+        pilih.pack(fill="x", padx=16, pady=(8, 8))
+        ttk.Radiobutton(
+            pilih, text="Gambar (JPG, PNG, WebP, dll.)", variable=self.mode, value="gambar"
+        ).pack(side="left", padx=(0, 20))
+        ttk.Radiobutton(pilih, text="PDF", variable=self.mode, value="pdf").pack(side="left")
+
+        utama = ttk.Panedwindow(self, orient="horizontal")
+        utama.pack(fill="both", expand=True, padx=16, pady=(0, 8))
+
+        kiri = ttk.Frame(utama)
+        kanan = ttk.Frame(utama, padding=(12, 0, 0, 0))
+        utama.add(kiri, weight=3)
+        utama.add(kanan, weight=2)
+
+        alat = ttk.Frame(kiri)
+        alat.pack(fill="x", pady=(0, 8))
+        self.tombol_tambah = ttk.Button(
+            alat, text="Tambah Gambar...", command=self.tambah, style="Utama.TButton"
+        )
+        self.tombol_tambah.pack(side="left", padx=(0, 6))
+        self._tombol(alat, "Hapus", self.hapus)
+        self._tombol(alat, "Bersihkan", self.bersihkan)
+
+        daftar = ttk.LabelFrame(kiri, text="Daftar berkas", padding=6)
+        daftar.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(
+            daftar,
+            columns=("no", "nama", "awal", "akhir", "hasil"),
+            show="headings",
+            selectmode="extended",
+        )
+        self.tree.heading("no", text="#")
+        self.tree.heading("nama", text="Nama berkas")
+        self.tree.heading("awal", text="Awal")
+        self.tree.heading("akhir", text="Akhir")
+        self.tree.heading("hasil", text="Hasil")
+        self.tree.column("no", width=40, anchor="center", stretch=False)
+        self.tree.column("nama", width=240)
+        self.tree.column("awal", width=80, anchor="center", stretch=False)
+        self.tree.column("akhir", width=80, anchor="center", stretch=False)
+        self.tree.column("hasil", width=150)
+        self.tree.bind("<Delete>", lambda _e: self.hapus())
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self.perbarui_pratinjau())
+        gulung = ttk.Scrollbar(daftar, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=gulung.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        gulung.pack(side="right", fill="y")
+
+        pratinjau = ttk.LabelFrame(kiri, text="Pratinjau", padding=8)
+        pratinjau.pack(fill="x", pady=(8, 0))
+        self.lbl_pratinjau = ttk.Label(
+            pratinjau, text="Pilih satu gambar untuk melihat pratinjau.", foreground="#555555"
+        )
+        self.lbl_pratinjau.pack(anchor="w")
+        self.kanvas_preview = tk.Canvas(
+            pratinjau, height=150, background="#f2f2f2", highlightthickness=1, highlightbackground="#cccccc"
+        )
+        self.kanvas_preview.pack(fill="x", pady=(6, 0))
+        self.kanvas_preview.bind("<Configure>", lambda _e: self.perbarui_pratinjau())
+
+        pengaturan = ttk.LabelFrame(kanan, text="Pengaturan kompresi", padding=12)
+        pengaturan.pack(fill="both", expand=True)
+
+        ttk.Label(pengaturan, text="Target ukuran (KB)").grid(row=0, column=0, sticky="w")
+        ttk.Entry(pengaturan, textvariable=self.var_target, width=14).grid(row=0, column=1, sticky="ew", padx=8)
+        ttk.Label(
+            pengaturan, text="Contoh: 2 MB = 2048 KB. Kosongkan untuk kompresi biasa.",
+            foreground="#555555", wraplength=260, justify="left",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 10))
+
+        ttk.Label(pengaturan, text="Kualitas (10-100)").grid(row=2, column=0, sticky="w")
+        ttk.Entry(pengaturan, textvariable=self.var_kualitas, width=14).grid(row=2, column=1, sticky="ew", padx=8)
+        ttk.Label(
+            pengaturan, text="Angka lebih kecil membuat file lebih kecil.", foreground="#555555"
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(2, 10))
+
+        ttk.Label(pengaturan, text="Sisi gambar maks (px)").grid(row=4, column=0, sticky="w")
+        ttk.Entry(pengaturan, textvariable=self.var_sisi, width=14).grid(row=4, column=1, sticky="ew", padx=8)
+        ttk.Label(
+            pengaturan, text="Kosongkan untuk tidak mengubah dimensi.", foreground="#555555"
+        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(2, 10))
+
+        ttk.Label(pengaturan, text="Folder hasil").grid(row=6, column=0, sticky="w")
+        ttk.Entry(pengaturan, textvariable=self.var_folder).grid(row=6, column=1, sticky="ew", padx=8)
+        self._tombol_grid(pengaturan, "Pilih...", self.pilih_folder, row=7, column=1, pady=(4, 0))
+        ttk.Label(
+            pengaturan, text="Kosongkan untuk menyimpan di folder berkas asli.",
+            foreground="#555555", wraplength=260, justify="left",
+        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(4, 10))
+
+        self.tombol_kompres = ttk.Button(
+            pengaturan, text="Kompresi Sekarang", command=self.kompres, style="Utama.TButton"
+        )
+        self.tombol_kompres.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        pengaturan.columnconfigure(1, weight=1)
+
+        bawah = ttk.Frame(self, padding=(16, 0, 16, 12))
+        bawah.pack(fill="x")
+        self.progres = ttk.Progressbar(bawah, mode="indeterminate")
+        self.progres.pack(fill="x", pady=(0, 6))
+        ttk.Label(bawah, textvariable=self.var_status, anchor="w", relief="sunken", style="Status.TLabel").pack(
+            fill="x"
+        )
+
+    def _tombol(self, induk: ttk.Widget, teks: str, perintah: object) -> ttk.Button:
+        tombol = ttk.Button(induk, text=teks, command=perintah)
+        tombol.pack(side="left", padx=3, pady=2)
+        self.tombol.append(tombol)
+        return tombol
+
+    def _tombol_grid(
+        self, induk: ttk.Widget, teks: str, perintah: object, row: int, column: int, pady: int = 0
+    ) -> ttk.Button:
+        tombol = ttk.Button(induk, text=teks, command=perintah)
+        tombol.grid(row=row, column=column, sticky="w", pady=pady)
+        self.tombol.append(tombol)
+        return tombol
+
+    def _mode_berubah(self, *_: object) -> None:
+        gambar = self.mode.get() == "gambar"
+        self.item.clear()
+        self.hasil.clear()
+        self.tombol_tambah.configure(text="Tambah Gambar..." if gambar else "Tambah PDF...")
+        self.var_kualitas.set("80" if gambar else "70")
+        self.var_sisi.set("" if gambar else "1600")
+        self.var_status.set(
+            "Tambahkan file gambar untuk memulai." if gambar else "Tambahkan file PDF untuk memulai."
+        )
+        self.preview_photo = None
+        self.kanvas_preview.delete("all")
+        self.lbl_pratinjau.configure(
+            text="Pilih satu gambar untuk melihat pratinjau." if gambar else "Pratinjau PDF tidak tersedia."
+        )
+        self.segarkan()
+
+    def segarkan(self) -> None:
+        for baris in self.tree.get_children():
+            self.tree.delete(baris)
+        for nomor, path in enumerate(self.item, 1):
+            try:
+                awal = format_ukuran(path.stat().st_size)
+            except OSError:
+                awal = "-"
+            hasil = self.hasil.get(nomor - 1)
+            if hasil is None:
+                nilai = (nomor, path.name, awal, "-", "Belum diproses")
+            else:
+                keterangan = f"hemat {hasil.persentase}%"
+                if hasil.pesan:
+                    keterangan += f" • {hasil.pesan}"
+                nilai = (nomor, path.name, awal, format_ukuran(hasil.ukuran_akhir), keterangan)
+            self.tree.insert("", "end", iid=str(nomor - 1), values=nilai)
+
+    def tambah(self) -> None:
+        gambar = self.mode.get() == "gambar"
+        ekstensi = sorted(EKSTENSI_GAMBAR if gambar else EKSTENSI_PDF)
+        pola = " ".join(f"*{e}" for e in ekstensi)
+        berkas = filedialog.askopenfilenames(
+            title="Pilih gambar" if gambar else "Pilih PDF",
+            filetypes=[("Berkas gambar" if gambar else "Berkas PDF", pola), ("Semua berkas", "*.*")],
+            parent=self.root,
+        )
+        if not berkas:
+            return
+        sudah = {p.resolve() for p in self.item}
+        ditambah = 0
+        for b in berkas:
+            path = Path(b)
+            if path.suffix.lower() not in ekstensi or path.resolve() in sudah:
+                continue
+            sudah.add(path.resolve())
+            self.item.append(path)
+            ditambah += 1
+        if ditambah:
+            self.segarkan()
+            jenis = "gambar" if gambar else "PDF"
+            self.var_status.set(f"Ditambahkan {ditambah} {jenis}. Total {len(self.item)} berkas.")
+
+    def hapus(self) -> None:
+        indeks = sorted(int(i) for i in self.tree.selection())
+        if not indeks:
+            messagebox.showinfo("Hapus", "Pilih dulu berkas yang ingin dihapus.", parent=self.root)
+            return
+        for i in reversed(indeks):
+            del self.item[i]
+        self.hasil.clear()
+        self.segarkan()
+        self.var_status.set(f"{len(self.item)} berkas dalam daftar.")
+
+    def bersihkan(self) -> None:
+        if not self.item:
+            return
+        if not messagebox.askyesno("Bersihkan", "Hapus semua berkas dari daftar?", parent=self.root):
+            return
+        self.item.clear()
+        self.hasil.clear()
+        self.segarkan()
+        self.var_status.set("Daftar dikosongkan.")
+
+    def pilih_folder(self) -> None:
+        pilihan = filedialog.askdirectory(title="Pilih folder hasil", parent=self.root)
+        if pilihan:
+            self.var_folder.set(pilihan)
+
+    def perbarui_pratinjau(self) -> None:
+        self.preview_photo = None
+        self.kanvas_preview.delete("all")
+        if self.mode.get() != "gambar":
+            self.lbl_pratinjau.configure(text="Pratinjau PDF tidak tersedia.")
+            return
+        indeks = sorted(int(i) for i in self.tree.selection())
+        if len(indeks) != 1 or indeks[0] >= len(self.item):
+            self.lbl_pratinjau.configure(text="Pilih satu gambar untuk melihat pratinjau.")
+            return
+        try:
+            with Image.open(self.item[indeks[0]]) as img:
+                img.load()
+                img = img.convert("RGB")
+        except Exception:
+            self.lbl_pratinjau.configure(text="Pratinjau tidak dapat ditampilkan.")
+            return
+        self.lbl_pratinjau.configure(text=f"{self.item[indeks[0]].name}  •  {img.width} x {img.height} px")
+        lebar = max(1, self.kanvas_preview.winfo_width() - 8)
+        tinggi = max(1, self.kanvas_preview.winfo_height() - 8)
+        skala = min(lebar / img.width, tinggi / img.height, 1.0)
+        tampil = img.resize(
+            (max(1, int(img.width * skala)), max(1, int(img.height * skala))), Image.Resampling.LANCZOS
+        )
+        self.preview_photo = ImageTk.PhotoImage(tampil)
+        self.kanvas_preview.create_image(lebar // 2 + 4, tinggi // 2 + 4, anchor="center", image=self.preview_photo)
+
+    def _baca_pengaturan(self) -> tuple[float | None, int, int | None, Path | None] | None:
+        target: float | None = None
+        teks = self.var_target.get().strip().replace(",", ".")
+        if teks:
+            try:
+                target = float(teks)
+            except ValueError:
+                messagebox.showerror("Target tidak valid", "Isi target ukuran dengan angka.", parent=self.root)
+                return None
+            if target <= 0:
+                messagebox.showerror("Target tidak valid", "Target ukuran harus lebih dari nol.", parent=self.root)
+                return None
+
+        try:
+            kualitas = int(self.var_kualitas.get().strip().replace(",", "."))
+        except ValueError:
+            messagebox.showerror("Kualitas tidak valid", "Isi kualitas dengan angka.", parent=self.root)
+            return None
+        if not 10 <= kualitas <= 100:
+            messagebox.showerror("Kualitas tidak valid", "Kualitas harus antara 10 dan 100.", parent=self.root)
+            return None
+
+        sisi: int | None = None
+        teks_sisi = self.var_sisi.get().strip().replace(",", "")
+        if teks_sisi:
+            try:
+                sisi = int(float(teks_sisi))
+            except ValueError:
+                messagebox.showerror("Ukuran tidak valid", "Isi sisi gambar dengan angka.", parent=self.root)
+                return None
+            if sisi < 100:
+                messagebox.showerror("Ukuran tidak valid", "Sisi gambar minimal 100 pixel.", parent=self.root)
+                return None
+
+        folder: Path | None = None
+        teks_folder = self.var_folder.get().strip()
+        if teks_folder:
+            folder = Path(teks_folder).expanduser()
+            if not folder.is_dir():
+                messagebox.showerror("Folder tidak ditemukan", f"Folder tidak ada: {folder}", parent=self.root)
+                return None
+        return target, kualitas, sisi, folder
+
+    def _nama_keluaran(self, sumber: Path, folder: Path | None) -> Path:
+        dasar = folder or sumber.parent
+        ekstensi = ".jpg" if self.mode.get() == "gambar" else ".pdf"
+        nomor = 2
+        while True:
+            nama = sumber.stem if nomor == 2 else f"{sumber.stem}_kecil{nomor}"
+            kandidat = dasar / f"{nama}_kecil{ekstensi}"
+            if kandidat.resolve() != sumber.resolve() and not kandidat.exists():
+                return kandidat
+            nomor += 1
+
+    def atursibuk(self, sibuk: bool, pesan: str = "") -> None:
+        keadaan = "disabled" if sibuk else "normal"
+        for tombol in [*self.tombol, self.tombol_tambah, self.tombol_kompres]:
+            try:
+                tombol.configure(state=keadaan)
+            except tk.TclError:
+                pass
+        if sibuk:
+            if pesan:
+                self.var_status.set(pesan)
+            self.progres.start(12)
+        else:
+            self.progres.stop()
+
+    def kompres(self) -> None:
+        if not self.item:
+            jenis = "gambar" if self.mode.get() == "gambar" else "PDF"
+            messagebox.showwarning("Belum ada file", f"Tambahkan file {jenis} terlebih dahulu.", parent=self.root)
+            return
+        pengaturan = self._baca_pengaturan()
+        if pengaturan is None:
+            return
+        self.atursibuk(True, "Mengompresi berkas, harap tunggu...")
+        threading.Thread(target=self._proses, args=(pengaturan,), daemon=True).start()
+
+    def _proses(self, pengaturan: tuple[float | None, int, int | None, Path | None]) -> None:
+        target, kualitas, sisi, folder = pengaturan
+        gambar = self.mode.get() == "gambar"
+        berhasil = 0
+        gagal: list[str] = []
+        for indeks, sumber in enumerate(self.item):
+            try:
+                keluaran = self._nama_keluaran(sumber, folder)
+                if gambar:
+                    hasil = kompres_gambar(
+                        sumber, keluaran, target_kb=target, kualitas=kualitas, sisi_maks=sisi
+                    )
+                else:
+                    hasil = kompres_pdf(
+                        sumber, keluaran, target_kb=target, kualitas=kualitas, sisi_maks=sisi
+                    )
+                self.hasil[indeks] = hasil
+                berhasil += 1
+            except Exception as exc:
+                gagal.append(f"{sumber.name}: {exc}")
+        self.root.after(0, self._selesai, berhasil, gagal)
+
+    def _selesai(self, berhasil: int, gagal: list[str]) -> None:
+        self.atursibuk(False)
+        self.segarkan()
+        jenis = "gambar" if self.mode.get() == "gambar" else "PDF"
+        if gagal:
+            self.var_status.set(f"Berhasil {berhasil} berkas, gagal {len(gagal)} berkas.")
+            messagebox.showerror("Ada berkas yang gagal", "\n".join(gagal[:5]), parent=self.root)
+            return
+        self.var_status.set(f"Berhasil mengompresi {berhasil} berkas {jenis}.")
+        if berhasil and messagebox.askyesno(
+            "Selesai", f"{berhasil} berkas {jenis} berhasil dikompresi.\n\nBuka folder hasil?", parent=self.root
+        ):
+            try:
+                os.startfile(self.hasil[0].keluaran.parent)
+            except (AttributeError, OSError, KeyError):
+                pass
+
+
 class AplikasiKonversi:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -521,24 +909,30 @@ class AplikasiKonversi:
 
     def _bangun_tampilan(self) -> None:
         self.root.title("Dokuku - Alat Gambar & PDF")
-        self.root.geometry("1120x700")
-        self.root.minsize(940, 580)
+        self.root.geometry("1280x780")
+        self.root.minsize(1080, 680)
 
         self.notebook = ttk.Notebook(self.root)
         self.notebook.pack(fill="both", expand=True, padx=8, pady=8)
 
         tab_gambar = ttk.Frame(self.notebook, padding=10)
         tab_gabung = ttk.Frame(self.notebook)
+        tab_ukuran = ttk.Frame(self.notebook)
         self.notebook.add(tab_gambar, text="  Gambar ke PDF  ")
         self.notebook.add(tab_gabung, text="  Gabungkan PDF  ")
+        self.notebook.add(tab_ukuran, text="  Ubah Ukuran  ")
 
         self.panel_gabung = PanelGabungPDF(tab_gabung, self.root)
         self.panel_gabung.pack(fill="both", expand=True)
+
+        self.panel_ukuran = PanelUbahUkuran(tab_ukuran, self.root)
+        self.panel_ukuran.pack(fill="both", expand=True)
 
         menubar = tk.Menu(self.root)
         menu_alat = tk.Menu(menubar, tearoff=0)
         menu_alat.add_command(label="Gambar ke PDF", command=lambda: self.notebook.select(tab_gambar))
         menu_alat.add_command(label="Gabungkan PDF", command=lambda: self.notebook.select(tab_gabung))
+        menu_alat.add_command(label="Ubah Ukuran", command=lambda: self.notebook.select(tab_ukuran))
         menubar.add_cascade(label="Menu", menu=menu_alat)
         self.root.config(menu=menubar)
 

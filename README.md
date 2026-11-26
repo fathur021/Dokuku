@@ -1,6 +1,6 @@
 # Dokuku
 
-Aplikasi desktop untuk menggabungkan gambar menjadi PDF, dengan fitur potong manual (putar dan pilih area) serta potong otomatis (deteksi tepi dokumen dan pelurusan).
+Aplikasi desktop untuk menggabungkan gambar menjadi PDF dan mengecilkan ukuran file gambar/PDF, dengan fitur potong manual (putar dan pilih area) serta potong otomatis (deteksi tepi dokumen dan pelurusan).
 
 ## Fitur
 - Tambah gambar atau folder, atur urutan halaman.
@@ -8,6 +8,8 @@ Aplikasi desktop untuk menggabungkan gambar menjadi PDF, dengan fitur potong man
 - Potong otomatis: deteksi tepi dokumen dan luruskan jika miring.
 - Pratinjau gambar dan pengaturan DPI.
 - Simpan hasil sebagai file PDF.
+- Gabungkan beberapa PDF menjadi satu.
+- Ubah ukuran: halaman khusus "Ubah Ukuran" dengan pilihan jenis Gambar/PDF, daftar berkas, pratinjau, target ukuran KB, kualitas, batas sisi gambar, dan folder hasil. File asli tidak ditimpa.
 - Bisa dibangun menjadi file `.exe` (Windows).
 
 ## Menjalankan dari kode
